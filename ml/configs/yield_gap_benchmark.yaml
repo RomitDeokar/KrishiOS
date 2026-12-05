@@ -1,0 +1,13 @@
+# Pilot defaults only. Audit data and freeze calendars/folds before final scoring.
+crops: [paddy, wheat, maize]
+tiers: [A, B]
+monthly_publication_lag_days: 15
+weather_publication_lag_days: 1
+min_good_share: 0.5
+seeds: [17, 29, 41]
+tree_rounds: 150
+gru_epochs: 0 # Set >0 with PyTorch installed to run the three B5 training arms.
+bootstrap_draws: 1000
+# Entries: {name: ..., holdout_states: [LGD codes], train_until: YYYY,
+#           test_from: YYYY, test_until: YYYY}. Empty by design: run --audit-only first.
+folds: []
