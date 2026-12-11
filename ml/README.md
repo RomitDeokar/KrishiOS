@@ -87,6 +87,26 @@ than three states or years. Compare the history-only baseline on its common samp
 other models using `predictions.csv`. Keep raw inputs and unrestricted row-level outputs
 out of Git; only release artifacts permitted by the source licences.
 
+### Paper experiment: does gap structure improve the fallback?
+
+**Working title:** *Beyond Random Masking: Structured Satellite Gaps and Adaptive
+Fallback for Multi-Crop Pre-Harvest Yield Forecasting in India*.
+
+Set `gate_calibration_states` for each fold to fit two weather/fusion blends: an
+optical-coverage-only control and a structured gate that also sees the longest gap and
+missing fractions by growth window. Experts and gap donors use only the training states;
+blend parameters use separate, earlier calibration states. Both blends fall back exactly to
+their weather expert when no optical observation is usable. This is not served by KrishiOS.
+
+Before scoring, choose the primary crop-season/cutoff contrasts and a practical maximum
+clean-input MAE cost. Use `paired_mae.csv` to test whether random deletion understates the
+penalty, and `method_mae.csv` to test whether the structured gate beats the coverage-only
+control and both single experts on the exact same rows. Positive `improvement` favors the
+structured gate. Report separately on paired deletions and naturally incomplete seasons;
+report exclusions, cluster counts, clean-input cost, and sensitivity to the quality threshold.
+The small-cluster bootstrap is exploratory; show per-state and per-year results as well.
+Do not claim a method improvement if the clean trade-off or held-out results do not support it.
+
 ## Integrity rules
 
 No metric, coverage count or latency appears in any report unless it was produced by code in

@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from krishios_ml.yield_.gap_benchmark import evaluate_fold, hash_id, metrics
+from krishios_ml.yield_.gap_benchmark import evaluate_fold, hash_id, method_metrics, metrics
 from krishios_ml.yield_.gap_data import (
     DISTRICT,
     WEATHER_COLS,
@@ -170,6 +170,7 @@ def main():
     scores, paired = metrics(frame, cfg["bootstrap_draws"], cfg["seeds"][0])
     write("mae", scores)
     write("paired_mae", paired)
+    write("method_mae", method_metrics(frame, cfg["bootstrap_draws"], cfg["seeds"][0]))
     print(f"{len(rows)} examples; {len(frame)} predictions; {len(paired)} paired metric rows")
     if paired.empty:
         print("No matched gap comparisons. Inspect coverage and mask diagnostics before scoring.")

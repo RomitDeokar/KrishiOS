@@ -9,5 +9,6 @@ tree_rounds: 150
 gru_epochs: 0 # Set >0 with PyTorch installed to run the three B5 training arms.
 bootstrap_draws: 1000
 # Entries: {name: ..., holdout_states: [LGD codes], train_until: YYYY,
-#           test_from: YYYY, test_until: YYYY}. Empty by design: run --audit-only first.
+#           test_from: YYYY, test_until: YYYY}
+# Optional: gate_calibration_states: [LGD codes], disjoint from held-out states.
 folds: []

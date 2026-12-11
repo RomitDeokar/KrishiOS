@@ -151,3 +151,66 @@ class SequenceModel:
                     for i in range(0, len(items), 256)
                 ]
             )
+
+
+class OpticalGate:
+    """Blend weather and fusion experts using only forecast-time optical availability."""
+
+    def __init__(self, structured):
+        self.structured = structured
+
+    def features(self, items):
+        features = []
+        for row, mask in items:
+            valid = np.isfinite(masked_optical(row, mask)[:, 0])
+            gaps = np.flatnonzero(~valid)
+            runs = np.split(gaps, np.flatnonzero(np.diff(gaps) > 1) + 1)
+            n = max(len(valid), 1)
+            stages = np.asarray(row.stages)
+            features.append(
+                [
+                    valid.sum() / n,
+                    *(
+                        [
+                            max(map(len, runs)) / n,
+                            *((~valid[stages == stage]).sum() / n for stage in range(3)),
+                        ]
+                        if self.structured
+                        else []
+                    ),
+                ]
+            )
+        return np.asarray(features, dtype=float)
+
+    def fit(self, items, weather, fusion):
+        from scipy.optimize import minimize
+        from scipy.special import expit
+
+        features = self.features(items)
+        target = np.array([r.target for r, _ in items])
+        diff = np.asarray(fusion) - weather
+        # Each district-crop-season gets equal total weight, not one vote per simulated mask.
+        ids = pd.Series([r.season_id for r, _ in items])
+        weights = 1 / ids.map(ids.value_counts()).to_numpy()
+
+        def objective(beta):
+            blend = expit(beta[0] + features @ beta[1:]) * (features[:, 0] > 0)
+            residual = np.asarray(weather) + blend * diff - target
+            return np.average(np.sqrt(residual**2 + 0.01**2), weights=weights) + 0.01 * np.sum(
+                beta**2
+            )
+
+        # More coverage cannot lower the optical weight; more gaps cannot raise it.
+        bounds = [(None, None), (0, None)] + [(None, 0)] * (features.shape[1] - 1)
+        result = minimize(objective, np.zeros(features.shape[1] + 1), bounds=bounds)
+        if not result.success:
+            raise RuntimeError(f"Optical gate calibration failed: {result.message}")
+        self.beta = result.x
+        return self
+
+    def predict(self, items, weather, fusion):
+        from scipy.special import expit
+
+        features = self.features(items)
+        weights = expit(self.beta[0] + features @ self.beta[1:]) * (features[:, 0] > 0)
+        return np.asarray(weather) + weights * (np.asarray(fusion) - weather)

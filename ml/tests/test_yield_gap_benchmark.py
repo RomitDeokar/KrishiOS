@@ -229,3 +229,33 @@ def test_cli_artifacts(inputs, tmp_path):
     subprocess.run([*command, "--out", str(run)], check=True)
     assert len(json.loads((run / "run.json").read_text())["inputs"]) == 4
     assert set(pd.read_csv(run / "paired_mae.csv").control) == {"random_gap", "stage_scattered"}
+
+
+def test_structured_gate_separate_calibration_and_fallback(inputs):
+    from krishios_ml.yield_.gap_benchmark import method_metrics
+    from krishios_ml.yield_.gap_models import OpticalGate
+
+    rows = examples(inputs)
+    calibration = [
+        replace(r, state=3, season_id=f"calibration|{r.season_id}") for r in rows if r.state == 1
+    ]
+    spec = {**fold(), "gate_calibration_states": [3]}
+    config = dict(seeds=[17], tree_rounds=5, gru_epochs=0)
+    predictions, _, manifest, _ = evaluate_fold(rows + calibration, spec, config)
+    for split, state in [("train", 1), ("gate_calibration", 3), ("test", 2)]:
+        assert {entry["state"] for entry in manifest if entry["split"] == split} == {state}
+    assert set(method_metrics(pd.DataFrame(predictions), 0, 17).control) == {
+        "lgbm_gate_coverage",
+        "lgbm_shared_weather",
+        "lgbm_shared_fusion",
+    }
+    with pytest.raises(ValueError, match="disjoint"):
+        partition(rows, {**spec, "gate_calibration_states": [2]})
+    row = next(r for r in calibration if r.clean)
+    item = (row, tuple(range(len(row.dates))))
+    gate = OpticalGate(True).fit([(row, ()), item], np.array([1.3, 1.3]), np.array([2.3, 2.3]))
+    assert gate.predict([item], [1.3], [2.3]).tolist() == [1.3]
+    assert gate.beta[1] >= 0 and (gate.beta[2:] <= 0).all()
+    contiguous = gate.features([(row, (1, 2))])[0]
+    scattered = gate.features([(row, (1, 3))])[0]
+    assert contiguous[0] == scattered[0] and contiguous[1] > scattered[1]

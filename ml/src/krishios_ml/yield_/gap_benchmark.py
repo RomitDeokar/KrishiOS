@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from krishios_ml.yield_.data import HISTORY_LAG
-from krishios_ml.yield_.gap_models import SequenceModel, Tree
+from krishios_ml.yield_.gap_models import OpticalGate, SequenceModel, Tree
 from krishios_ml.yield_.gaps import paired_masks, pattern_library
 
 
@@ -26,7 +26,10 @@ def partition(rows, spec):
     ]
     if not states or not train_until + HISTORY_LAG <= test_from <= test_until:
         raise ValueError("Fold needs held-out states and a test period after the label lag")
-    train = [r for r in rows if r.state not in states and r.year <= train_until]
+    calibration = set(spec.get("gate_calibration_states", []))
+    if states & calibration:
+        raise ValueError("Gate calibration and test states must be disjoint")
+    train = [r for r in rows if r.state not in (states | calibration) and r.year <= train_until]
     test = [r for r in rows if r.state in states and test_from <= r.year <= test_until]
     train_tasks = {(r.crop, r.season, r.cutoff) for r in train}
     test_tasks = {(r.crop, r.season, r.cutoff) for r in test}
@@ -45,6 +48,15 @@ def longest_gap(slots):
 
 def evaluate_fold(rows, spec, cfg):
     train, test = partition(rows, spec)
+    gate_states = set(spec.get("gate_calibration_states", []))
+    calibration = [r for r in rows if r.state in gate_states and r.year <= spec["train_until"]]
+    if gate_states:
+
+        def tasks(subset):
+            return {(r.crop, r.season, r.cutoff) for r in subset}
+
+        if not tasks(test) <= tasks(calibration) <= tasks(train):
+            raise ValueError("Gate calibration needs source and calibration support for each task")
     library = pattern_library(train)
     split = [
         {
@@ -57,7 +69,7 @@ def evaluate_fold(rows, spec, cfg):
             "cutoff": r.cutoff,
             "issuance": str(r.issuance.date()),
         }
-        for name, subset in (("train", train), ("test", test))
+        for name, subset in (("train", train), ("gate_calibration", calibration), ("test", test))
         for r in subset
     ]
     predictions, masks, checks = [], [], Counter()
@@ -106,6 +118,11 @@ def evaluate_fold(rows, spec, cfg):
                 test_items.append((row, slots))
                 meta.append((mask_id, condition))
         base = [(r, ()) for r in train]
+        gate_items = [(r, ()) for r in calibration]
+        for r in calibration:
+            draws = draw(r, "gate") if r.clean else None
+            if draws:
+                gate_items.extend((r, draws[k]) for k in ("random_gap", "quality_gap"))
         augmentation = {k: [] for k in ("random_gap", "quality_gap")}
         if cfg["gru_epochs"]:
             for r in train:
@@ -140,9 +157,21 @@ def evaluate_fold(rows, spec, cfg):
                         }
                     )
 
+            experts, expert_predictions = {}, {}
             for mode in ("weather", "quality", "fusion"):
                 model = Tree(mode, local_history, seed, cfg["tree_rounds"]).fit(base)
-                record(f"lgbm_shared_{mode}", test_items, meta, model.predict(test_items))
+                experts[mode] = model
+                expert_predictions[mode] = model.predict(test_items)
+                record(f"lgbm_shared_{mode}", test_items, meta, expert_predictions[mode])
+            if gate_items:
+                cal_weather = experts["weather"].predict(gate_items)
+                cal_fusion = experts["fusion"].predict(gate_items)
+                for name, structured in (("coverage", False), ("structured", True)):
+                    gate = OpticalGate(structured).fit(gate_items, cal_weather, cal_fusion)
+                    pred = gate.predict(
+                        test_items, expert_predictions["weather"], expert_predictions["fusion"]
+                    )
+                    record(f"lgbm_gate_{name}", test_items, meta, pred)
             for crop in sorted({r.crop for r in test}):
                 idx = [i for i, (r, _) in enumerate(test_items) if r.crop == crop]
                 items = [test_items[i] for i in idx]
@@ -221,4 +250,34 @@ def metrics(predictions, draws, seed):
     return mae, pd.DataFrame(
         output,
         columns=[*group, "control", "n", "states", "years", "delta_mae", "ci_low", "ci_high"],
+    )
+
+
+def method_metrics(predictions, draws, seed):
+    """Common-sample method comparisons; positive improvement favors the structured gate."""
+    keys = ["regime", "crop", "season", "cutoff", "condition"]
+    unit = [*keys, "example_id", "state", "year"]
+    pivot = predictions.pivot(index=[*unit, "fold", "seed"], columns="model", values="abs_error")
+    out = []
+    gate = "lgbm_gate_structured"
+    for control in ("lgbm_gate_coverage", "lgbm_shared_fusion", "lgbm_shared_weather"):
+        if not {gate, control}.issubset(pivot.columns):
+            continue
+        delta = (pivot[control] - pivot[gate]).dropna().rename("delta").reset_index()
+        for key, group in delta.groupby(unit, as_index=False).delta.mean().groupby(keys):
+            low, high = _two_way_ci(group, draws, seed)
+            out.append(
+                dict(
+                    zip(keys, key, strict=True),
+                    control=control,
+                    n=len(group),
+                    states=group.state.nunique(),
+                    years=group.year.nunique(),
+                    improvement=group.delta.mean(),
+                    ci_low=low,
+                    ci_high=high,
+                )
+            )
+    return pd.DataFrame(
+        out, columns=[*keys, "control", "n", "states", "years", "improvement", "ci_low", "ci_high"]
     )
